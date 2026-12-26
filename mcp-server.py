@@ -60,7 +60,7 @@ def handle(message):
         return {
             'protocolVersion': requested if requested in PROTOCOLS else '2025-11-25',
             'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': 'firefox-model-bridge', 'version': '2.1.1'},
+            'serverInfo': {'name': 'firefox-model-bridge', 'version': '2.2.0'},
             'instructions': 'Используйте browser для управления Firefox. Сессии изолированы по вкладкам; пользователь может передать вкладку через меню расширения.'
         }
     if method == 'ping':

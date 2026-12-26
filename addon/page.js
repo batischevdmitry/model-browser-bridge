@@ -55,7 +55,7 @@ function pageAction(args) {
   const win = doc.defaultView;
   const challenge = /performing security verification|verify you are not a bot|just a moment/i.test(document.title + ' ' + (document.body?.innerText || '').slice(0, 1000));
   if (args.action === 'challenge') return {challenge};
-  if (challenge && ['click', 'click_at', 'fill', 'type', 'focus', 'blur', 'key', 'hover', 'select'].includes(args.action)) throw Error('Пройдите проверку вручную в открытой вкладке Firefox.');
+  if (challenge && ['click', 'click_at', 'drag', 'fill', 'type', 'focus', 'blur', 'key', 'hover', 'select'].includes(args.action)) throw Error('Пройдите проверку вручную в открытой вкладке Firefox.');
   const moveFocus = (current, backwards) => {
     const targets = [...doc.querySelectorAll('input,select,textarea,button,a[href],area[href],iframe,summary,[tabindex],[contenteditable]')]
       .filter(node => node.tabIndex >= 0 && visible(node) && !node.matches(':disabled') && !node.closest('[inert]'))
@@ -92,7 +92,7 @@ function pageAction(args) {
     element.scrollIntoView({block: 'center', inline: 'nearest'});
     element.focus();
     element.click();
-  } else if (args.action === 'click_at') {
+  } else if (args.action === 'click_at' || args.action === 'drag') {
     if (args.frame || args.frame_id) throw Error('Для координатного клика используй главный кадр.');
     let x = args.x * win.innerWidth / args.image_width;
     let y = args.y * win.innerHeight / args.image_height;
@@ -105,11 +105,87 @@ function pageAction(args) {
       target = target.contentDocument.elementFromPoint(x, y);
     }
     if (!target) throw Error('В указанной точке нет элемента.');
-    const element = target.closest('a,button,input,select,label,[role="button"],[role="link"]') || target;
-    element.focus();
-    element.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, clientX: x, clientY: y}));
-    element.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, clientX: x, clientY: y}));
-    element.click();
+    const view = target.ownerDocument.defaultView;
+    const dragging = args.action === 'drag';
+    const dx = dragging ? (args.to_x - args.x) * win.innerWidth / args.image_width : 0;
+    const dy = dragging ? (args.to_y - args.y) * win.innerHeight / args.image_height : 0;
+    const hit = (cx, cy) => target.ownerDocument.elementFromPoint(cx, cy);
+    if (dragging && (!hit(x + dx, y + dy) || hit(x + dx, y + dy).localName === 'iframe'))
+      throw Error('Начало и конец drag должны быть в одном документе.');
+
+    // A single primary mouse pointer. Use the target frame's event constructors.
+    const options = (cx, cy, buttons) => ({
+      clientX: cx, clientY: cy, button: 0, buttons, view,
+      bubbles: true, cancelable: true, composed: true
+    });
+    const mouse = (node, type, cx, cy, buttons) => node.dispatchEvent(
+      new view.MouseEvent(type, {...options(cx, cy, buttons), detail: type === 'mousemove' ? 0 : 1}));
+    const pointer = (node, type, cx, cy, buttons) => node.dispatchEvent(
+      new view.PointerEvent(type, {...options(cx, cy, buttons), pointerId: 1, pointerType: 'mouse',
+        isPrimary: true, pressure: buttons ? 0.5 : 0, button: type === 'pointermove' ? -1 : 0}));
+    // Firefox does not register synthetic pointer IDs for native capture.
+    // For a canvas stroke, route moves/up here and emulate capture only on
+    // this canvas for the synchronous gesture. Never patch a DOM prototype.
+    const canvas = target.localName === 'canvas' ? target.wrappedJSObject : null;
+    const installed = [];
+    let captured = false;
+    const captureMethods = {
+      setPointerCapture(id) { if (id === 1) captured = true; },
+      hasPointerCapture(id) { return id === 1 && captured; },
+      releasePointerCapture(id) { if (id === 1) captured = false; }
+    };
+    try {
+      if (canvas && Object.isExtensible(canvas) && !Object.keys(captureMethods).some(name => Object.hasOwn(canvas, name))) {
+        for (const [name, fn] of Object.entries(captureMethods)) {
+          const method = exportFunction(fn, canvas);
+          Object.defineProperty(canvas, name, {value: method, configurable: true, writable: true});
+          installed.push([name, method]);
+        }
+      }
+      const compat = pointer(target, 'pointerdown', x, y, 1);
+      const pressed = compat && mouse(target, 'mousedown', x, y, 1);
+      if (pressed) (target.closest('a,button,input,select,textarea,label,[tabindex],[contenteditable="true"]') || target).focus({preventScroll: true});
+
+      const source = dragging && pressed && target.closest('[draggable="true"]');
+      const data = source && new view.DataTransfer();
+      const dragEvent = (node, type, cx, cy, buttons) => node.dispatchEvent(
+        new view.DragEvent(type, {...options(cx, cy, buttons), dataTransfer: data}));
+      const htmlDrag = source && dragEvent(source, 'dragstart', x, y, 1);
+      let last = target;
+      let accepted = false;
+      if (dragging) {
+        const steps = Math.min(256, Math.max(2, Math.ceil(Math.hypot(dx, dy) / 3)));
+        for (let i = 1; i <= steps; i++) {
+          const cx = x + dx * i / steps, cy = y + dy * i / steps;
+          const node = hit(cx, cy) || target;
+          if (htmlDrag) {
+            if (node !== last) {
+              dragEvent(last, 'dragleave', cx, cy, 1);
+              dragEvent(node, 'dragenter', cx, cy, 1);
+            }
+            accepted = !dragEvent(node, 'dragover', cx, cy, 1);
+          } else {
+            const receiver = captured ? target : node;
+            pointer(receiver, 'pointermove', cx, cy, 1);
+            if (compat) mouse(receiver, 'mousemove', cx, cy, 1);
+          }
+          last = node;
+        }
+      }
+      const endX = x + dx, endY = y + dy;
+      if (htmlDrag) {
+        if (accepted) dragEvent(last, 'drop', endX, endY, 0);
+        dragEvent(source, 'dragend', endX, endY, 0);
+      }
+      const release = captured ? target : last;
+      pointer(release, 'pointerup', endX, endY, 0);
+      if (compat) mouse(release, 'mouseup', endX, endY, 0);
+      if (!dragging && !target.closest(':disabled')) mouse(target, 'click', x, y, 0);
+    } finally {
+      for (const [name, method] of installed) {
+        if (Object.getOwnPropertyDescriptor(canvas, name)?.value === method) delete canvas[name];
+      }
+    }
   } else if (args.action === 'hover') {
     const element = select(doc, args.selector);
     element.scrollIntoView({block: 'center'});

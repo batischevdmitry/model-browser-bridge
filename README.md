@@ -37,3 +37,18 @@ ln -sT "$PWD/pi/firefox.ts" "$HOME/.pi/agent/extensions/firefox.ts"
 ## Check the connection
 
 Call `status`, then `new_tab` with an HTTP or HTTPS URL. Use `inspect` to find controls, `read` for text and `close` to release the tab. Browser extensions that modify site styles also affect screenshots. Synthetic input may behave differently from physical input.
+
+## Coordinate input in 2.2.0
+
+Install the matching extension and reload the client schema. Use coordinates in the original screenshot, measured from its top left. Request a fresh screenshot before each gesture.
+
+```json
+{"action":"screenshot"}
+{"action":"click_at","x":120,"y":90}
+{"action":"screenshot"}
+{"action":"drag","x":120,"y":90,"to_x":340,"to_y":180}
+```
+
+A drag follows a straight line in one document. It sends pointer and mouse events or HTML drag events for explicit draggable elements. A drop target must cancel dragover to accept the drop. During a synchronous canvas gesture, the bridge temporarily emulates pointer capture for the synthetic mouse on that canvas and removes its methods afterwards. This does not create trusted input. Cross-document drags, long presses and gestures that require native OS input are unsupported.
+
+For a smoke test, open a local canvas that captures the pointer on pointerdown. Verify one click paints at the specified position, a drag draws a continuous stroke, and a second gesture without another screenshot is rejected. Then drag a draggable card onto a drop zone and check its text. Repeat with both clients.

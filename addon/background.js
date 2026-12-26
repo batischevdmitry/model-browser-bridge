@@ -230,12 +230,18 @@ async function execute(request) {
       img.src = image;
     });
     screenshots.set(id, {url: tab.url, ...dimensions});
-    return {image: image.split(',')[1], text: `Вкладка ${id}; размер снимка ${dimensions.width}×${dimensions.height}. Для click_at укажи x и y на снимке.`};
+    return {image: image.split(',')[1], text: `Вкладка ${id}; размер снимка ${dimensions.width}×${dimensions.height}. Для click_at укажи x и y, для drag также to_x и to_y. После действия повтори screenshot.`};
   }
-  if (action === 'click_at') {
+  if (action === 'click_at' || action === 'drag') {
+    if (request.frame || request.frame_id) throw Error('Укажите координаты на снимке главного кадра.');
     const shot = screenshots.get(id);
     if (!shot || shot.url !== tab.url) throw Error('Сначала сделайте screenshot текущей вкладки.');
-    if (!Number.isFinite(request.x) || !Number.isFinite(request.y) || request.x < 0 || request.y < 0 || request.x >= shot.width || request.y >= shot.height) throw Error('Координаты должны лежать в пределах снимка.');
+    const points = [[request.x, request.y]];
+    if (action === 'drag') points.push([request.to_x, request.to_y]);
+    for (const [x, y] of points) {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= shot.width || y >= shot.height)
+        throw Error('Координаты должны лежать в пределах снимка.');
+    }
     request = {...request, image_width: shot.width, image_height: shot.height};
   }
   if (action === 'zoom' || action === 'key' && ['Control+Minus', 'Control+Equal', 'Control+Plus', 'Control+0'].includes(request.value)) {
@@ -247,13 +253,13 @@ async function execute(request) {
     return {text: `Масштаб: ${Math.round(await browser.tabs.getZoom(id) * 100)}%.`};
   }
   const frameId = request.frame_id ?? 0;
-  if (frameId && ['click', 'fill', 'type', 'focus', 'blur', 'key', 'click_at', 'hover', 'select'].includes(action)) {
+  if (frameId && ['click', 'fill', 'type', 'focus', 'blur', 'key', 'click_at', 'drag', 'hover', 'select'].includes(action)) {
     const top = await runPage(id, {action: 'challenge'});
     if (top.challenge) throw Error('Пройдите проверку вручную во вкладке браузера.');
   }
-  if (['click', 'click_at', 'fill', 'type', 'focus', 'blur', 'key', 'scroll', 'hover', 'select'].includes(action)) screenshots.delete(id);
+  if (['click', 'click_at', 'drag', 'fill', 'type', 'focus', 'blur', 'key', 'scroll', 'hover', 'select'].includes(action)) screenshots.delete(id);
   const result = await runPage(id, request, frameId);
-  if (['click', 'click_at', 'key'].includes(action)) {
+  if (['click', 'click_at', 'drag', 'key'].includes(action)) {
     await delay(300);
     const active = request.tab_id === undefined ? state.active : id;
     await waitForTab(active);
