@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bridge test</title>
+<style>
+  body { margin: 0; height: 3000px }
+  canvas { display: block; margin-left: 20px; background: skyblue }
+  #card, #dest { position: absolute; width: 180px; height: 80px; top: 200px }
+  #dest { left: 300px }
+  form { margin-top: 150px }
+</style>
+<canvas width="300" height="150"></canvas>
+<div draggable="true" id="card">card</div><div id="dest">dest</div>
+<form onsubmit="event.preventDefault();out.innerText='SUBMITTED'">
+  <textarea id="txt"></textarea>
+  <input readonly id="ro" value="old"><input disabled id="off">
+  <input type="password" value="private-test-value">
+  <label>Example<input placeholder="Write" id="edit"></label>
+  <button type="button" id="btn" onclick="out.innerText='BUTTON'">Btn</button>
+</form>
+<ul><li>Task A<button onclick="out.innerText='REMOVED'">Delete</button></li></ul>
+<p id="out">initial</p>
+<iframe title="frame" srcdoc="<button id='inside'>frame ok</button>"></iframe>
+<button id="modal" onclick="document.querySelector('dialog').showModal()">Modal</button>
+<dialog><button>OK</button></dialog>
+<script>
+const board = document.querySelector('canvas');
+let moves = 0;
+board.onpointerdown = e => board.setPointerCapture(e.pointerId);
+board.onpointermove = () => moves++;
+board.onpointerup = e => out.innerText = 'moves=' + moves + ' end=' + e.clientX;
+board.onclick = e => out.innerText = 'click:' + e.clientX + ' ctrl:' + e.ctrlKey + ' shift:' + e.shiftKey;
+board.ondblclick = () => out.innerText = 'double';
+board.oncontextmenu = e => { e.preventDefault(); out.innerText = 'context'; };
+card.ondragstart = e => e.dataTransfer.setData('text/plain', 'card');
+dest.ondragover = e => e.preventDefault();
+dest.ondrop = e => dest.innerText = e.dataTransfer.getData('text/plain') + ' moved';
+txt.oninput = () => out.innerText = JSON.stringify(txt.value);
+edit.oninput = () => out.innerText = edit.value;
+document.onkeydown = e => {
+  if (e.code === 'Space') { e.preventDefault(); out.innerText = 'space'; }
+  if (e.ctrlKey && e.code === 'KeyZ') { e.preventDefault(); out.innerText = e.shiftKey ? 'redo' : 'undo'; }
+};
+if (location.search === '?move') setTimeout(() => board.style.marginLeft='35px',1200);
+if (location.search === '?scroll') setTimeout(() => scrollTo(0, 900), 1200);
+if (location.search === '?errors') setTimeout(() => {
+  console.warn('fixture warning');
+  console.error('fixture error');
+  console.warn('token=private-test-value');
+  Promise.reject('fixture rejection');
+  document.body.appendChild(new Image()).src = '/absent.png';
+  setTimeout(() => { throw Error('fixture exception'); }, 5);
+  out.innerText = 'ready';
+}, 700);
+</script>

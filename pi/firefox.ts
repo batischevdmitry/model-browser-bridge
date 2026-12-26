@@ -52,7 +52,7 @@ export default function(pi: ExtensionAPI) {
     parameters: Type.Unsafe<Record<string, unknown>>(tool.inputSchema),
     async execute(_id, args) {
       used = true;
-      const result = await send({...args, session, client: 'Pi'});
+      const result = await send({...args, bridge_version: '2.2.0', session, client: 'Pi'});
       if (result.image) {
         return {content: [{type: 'image' as const, mimeType: 'image/jpeg', data: result.image}, {type: 'text' as const, text: result.text || ''}], details: {}};
       }

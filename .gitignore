@@ -15,3 +15,9 @@
 !/mcp-server.py
 !/native-host.py
 !/tool.json
+!/addon/diagnostics.js
+!/tests/
+!/tests/run.py
+!/tests/pi.mjs
+!/tests/access.js
+!/tests/fixture.html

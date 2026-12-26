@@ -1,13 +1,17 @@
 function pageAction(args) {
   const compact = value => String(value || '').replace(/\s+/g, ' ').trim();
   const textOf = element => element.innerText || element.textContent || '';
-  const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
-  const selectAll = (doc, input) => {
+  const visible = element => {
+    const box = element.getBoundingClientRect();
+    const css = element.ownerDocument.defaultView.getComputedStyle(element);
+    return box.width > 0 && box.height > 0 && css.visibility === 'visible' && css.opacity !== '0';
+  };
+  const selectAll = (doc, input, optional = false, filter = true) => {
     let selector = input || 'body';
     const index = selector.match(/\s*>>\s*nth=(-?\d+)\s*$/);
     if (index) selector = selector.slice(0, index.index);
     const text = selector.match(/^text=(.*)$/s);
-    const pseudo = selector.match(/^(.*?):(has-text|text-is)\((["'])(.*?)\3\)$/s);
+    const pseudo = selector.match(/^(.*?):(has-text|text-is)\((["'])(.*?)\3\)(\s+.+)?$/s);
     let matches;
     if (text || pseudo) {
       const needle = compact(text ? text[1] : pseudo[4]);
@@ -19,12 +23,16 @@ function pageAction(args) {
       };
       matches = [...doc.querySelectorAll(base)].filter(element => visible(element) && match(element));
       if (base === 'body *') matches = matches.filter(element => ![...element.children].some(child => visible(child) && match(child)));
+      if (pseudo?.[5]) matches = [...new Set(matches.flatMap(node => [...node.querySelectorAll(pseudo[5].trim())]))];
     } else matches = [...doc.querySelectorAll(selector)];
+    if (filter && (args.role || args.label || args.placeholder)) matches = matches.filter(el =>
+      (!args.role || roleOf(el) === args.role) && (!args.label || labelOf(el) === compact(args.label)) &&
+      (!args.placeholder || el.getAttribute('placeholder') === args.placeholder));
     if (index) {
       const item = matches.at(Number(index[1]));
       matches = item ? [item] : [];
     }
-    if (!matches.length) throw Error(`Не найден элемент: ${input || 'body'}`);
+    if (!optional && !matches.length) throw Error(`Не найден элемент: ${input || 'body'}`);
     return matches;
   };
   const select = (doc, input) => selectAll(doc, input)[0];
@@ -48,14 +56,108 @@ function pageAction(args) {
     catch { frames = [frames]; }
   }
   for (const selector of frames) {
-    const frame = select(doc, selector);
+    const frame = selectAll(doc, selector, false, false)[0];
     if (!frame.contentDocument) throw Error('Для этого iframe требуется доступ отдельного происхождения. Откройте его URL отдельно.');
     doc = frame.contentDocument;
   }
   const win = doc.defaultView;
+  if (['click','fill','select','hover'].includes(args.action) &&
+      ![args.selector,args.role,args.label,args.placeholder].some(v=>typeof v==='string' && v.trim()))
+    throw Error('Укажите selector, role, label или placeholder.');
   const challenge = /performing security verification|verify you are not a bot|just a moment/i.test(document.title + ' ' + (document.body?.innerText || '').slice(0, 1000));
   if (args.action === 'challenge') return {challenge};
   if (challenge && ['click', 'click_at', 'drag', 'fill', 'type', 'focus', 'blur', 'key', 'hover', 'select'].includes(args.action)) throw Error('Пройдите проверку вручную в открытой вкладке Firefox.');
+  if (['key','type','fill','select'].includes(args.action) && typeof args.value !== 'string')
+    throw Error('Укажите строку value.');
+  const roleOf = el => el.getAttribute('role') || ({
+    button:'button', a:el.href ? 'link' : '', textarea:'textbox', select:el.multiple ? 'listbox' : 'combobox',
+    input:({checkbox:'checkbox',radio:'radio',range:'slider',number:'spinbutton',button:'button',
+      submit:'button',reset:'button',search:'searchbox',hidden:'',password:''})[el.type] ?? 'textbox',
+    img:'img', ul:'list', ol:'list', li:'listitem', dialog:'dialog', option:'option'
+  })[el.localName] || '';
+  const labelOf = el => compact(el.getAttribute('aria-label') ||
+    el.getAttribute('aria-labelledby')?.split(/\s+/).map(id => el.ownerDocument.getElementById(id)?.textContent).join(' ') ||
+    [...(el.labels || [])].map(textOf).join(' ') || el.getAttribute('alt') ||
+    (el.matches('button,a,[role]') ? textOf(el) : '') || el.title);
+  const filters = args.role || args.label || args.placeholder;
+  if (filters && !args.selector) args.selector = '*';
+  const geometry = el => {
+    const rect = el.getBoundingClientRect();
+    const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    const top = el.ownerDocument.elementFromPoint(cx, cy);
+    return {x:rect.x, y:rect.y, width:rect.width, height:rect.height,
+      visible:visible(el), centerCovered:top ? !el.contains(top) : null};
+  };
+  if (args.action === 'console') {
+    const log = globalThis.bridgeDiagnostics;
+    if (!log) throw Error('Диагностика недоступна на этой странице.');
+    const text = log.entries.join('\n').slice(-12000) || 'Нет записей с начала наблюдения.';
+    if (args.clear) log.entries.length = 0;
+    return {text};
+  }
+  if (args.action === 'wait') {
+    if (!args.selector && !args.text) throw Error('wait требует selector, role, label, placeholder или text.');
+    const mode = args.state || 'visible';
+    const nodes = selectAll(doc, args.selector || 'body', true)
+      .filter(el => !args.text || compact(textOf(el)).includes(compact(args.text)));
+    const found = nodes.some(visible);
+    const ready = ({visible:found, hidden:!found, attached:nodes.length>0, detached:!nodes.length})[mode];
+    return {ready, text:'wait: ' + mode + ', совпадений: ' + nodes.length};
+  }
+  if (args.action === 'styles') {
+    const nodes = selectAll(doc, args.selector || 'body');
+    const el = nodes[0], css = win.getComputedStyle(el);
+    const result = {matches:nodes.length, ...geometry(el)};
+    for (const key of ['color','backgroundColor','opacity','display','visibility','position','zIndex','transform',
+      'pointerEvents','fontSize','overflow','fill','stroke']) result[key] = css[key];
+    return {text:JSON.stringify(result)};
+  }
+  if (args.action === '_viewport' || args.viewport) {
+    // Capture document identity and scroll position, including nested scrolling.
+    if (!globalThis.bridgeFrame) {
+      const frame = globalThis.bridgeFrame = {id:crypto.randomUUID?.() || String(Math.random()), revision:0};
+      for (const name of ['scroll','resize','pageshow'])
+        win.addEventListener(name, () => frame.revision++, true);
+    }
+    const vw = win.innerWidth, vh = win.innerHeight;
+    const selector = args.viewport ? args.viewport.selector : args.selector;
+    if (args.viewport) {
+      for (const key of ['role','label','placeholder']) args[key] = args.viewport[key];
+    }
+    const r = selector ? select(doc, selector).getBoundingClientRect() : {left:0,top:0,right:vw,bottom:vh};
+    const left = Math.max(0,r.left), top = Math.max(0,r.top);
+    const width = Math.min(vw,r.right)-left, height = Math.min(vh,r.bottom)-top;
+    if (width <= 0 || height <= 0) throw Error('Элемент вне видимой области. Используйте scroll и повторите screenshot.');
+    const view = {url:location.href, role:args.role, label:args.label, placeholder:args.placeholder, ...globalThis.bridgeFrame, vw,vh,dpr:win.devicePixelRatio,
+      scrollX:win.scrollX,scrollY:win.scrollY,left,top,width,height,selector};
+    if (args.action === '_viewport') {
+      if (args.snapshot) {
+        // Keep only geometry and element identity inside this document.
+        const items = globalThis.bridgeTargets = new WeakMap();
+        for (const node of doc.querySelectorAll('a,button,input,textarea,select,iframe,canvas,label,[role],[tabindex],[draggable=true]')) {
+          const box = node.getBoundingClientRect();
+          if (box.bottom >= 0 && box.right >= 0 && box.left < vw && box.top < vh)
+            items.set(node,[box.x,box.y,box.width,box.height]);
+        }
+      }
+      return view;
+    }
+    if (JSON.stringify(view) !== JSON.stringify(args.viewport))
+      throw Error('Область изменилась. Повторите screenshot.');
+  }
+  function modifiedClick(node,x,y) {
+    const right = args.button === 'right';
+    const send = (type,detail,buttons) => node.dispatchEvent(new node.ownerDocument.defaultView.MouseEvent(type,{
+      bubbles:true,cancelable:true,clientX:x,clientY:y,detail,buttons,button:right?2:0,
+      ctrlKey:Boolean(args.ctrl),shiftKey:Boolean(args.shift)
+    }));
+    for (let i=1;i<=(right?1:args.count===2?2:1);i++) {
+      send('mousedown',i,right?2:1);
+      send('mouseup',i,0);
+      send(right?'contextmenu':'click',i,0);
+    }
+    if (!right && args.count===2) send('dblclick',2,0);
+  }
   const moveFocus = (current, backwards) => {
     const targets = [...doc.querySelectorAll('input,select,textarea,button,a[href],area[href],iframe,summary,[tabindex],[contenteditable]')]
       .filter(node => node.tabIndex >= 0 && visible(node) && !node.matches(':disabled') && !node.closest('[inert]'))
@@ -88,15 +190,31 @@ function pageAction(args) {
     }
   } else if (args.action === 'click') {
     const target = select(doc, args.selector);
+    if (target.closest(':disabled,[inert],[aria-disabled="true"]')) throw Error('Элемент отключён.');
     const element = target.closest('a,button,input,select,label,[role="button"],[role="link"]') || target;
     element.scrollIntoView({block: 'center', inline: 'nearest'});
     element.focus();
-    element.click();
+    if (args.button === 'right' || args.count === 2 || args.ctrl || args.shift) {
+      const r = element.getBoundingClientRect();
+      modifiedClick(element,r.x+r.width/2,r.y+r.height/2);
+    } else element.click();
   } else if (args.action === 'click_at' || args.action === 'drag') {
     if (args.frame || args.frame_id) throw Error('Для координатного клика используй главный кадр.');
-    let x = args.x * win.innerWidth / args.image_width;
-    let y = args.y * win.innerHeight / args.image_height;
+    let x = args.viewport.left + args.x * args.viewport.width / args.image_width;
+    let y = args.viewport.top + args.y * args.viewport.height / args.image_height;
     let target = doc.elementFromPoint(x, y);
+    const checkTarget = node => {
+      const current = node?.closest('a,button,input,textarea,select,iframe,canvas,label,[role],[tabindex],[draggable=true]');
+      if (!current) return;
+      const before = globalThis.bridgeTargets?.get(current);
+      const rect = current.getBoundingClientRect();
+      if (!before || [rect.x,rect.y,rect.width,rect.height].some((v,i)=>Math.abs(v-before[i])>1))
+        throw Error('Элемент изменился. Повторите screenshot.');
+    };
+    checkTarget(target);
+    if (args.action === 'drag') checkTarget(doc.elementFromPoint(
+      args.viewport.left + args.to_x * args.viewport.width / args.image_width,
+      args.viewport.top + args.to_y * args.viewport.height / args.image_height));
     while (target?.localName === 'iframe') {
       if (!target.contentDocument) throw Error('Это внешний iframe. Используй frames и frame_id или передай управление пользователю.');
       const rect = target.getBoundingClientRect();
@@ -107,8 +225,13 @@ function pageAction(args) {
     if (!target) throw Error('В указанной точке нет элемента.');
     const view = target.ownerDocument.defaultView;
     const dragging = args.action === 'drag';
-    const dx = dragging ? (args.to_x - args.x) * win.innerWidth / args.image_width : 0;
-    const dy = dragging ? (args.to_y - args.y) * win.innerHeight / args.image_height : 0;
+    if (target.closest(':disabled,[inert],[aria-disabled="true"]')) throw Error('Элемент отключён.');
+    if (!dragging && (args.button === 'right' || args.count === 2 || args.ctrl || args.shift)) {
+      modifiedClick(target,x,y);
+      return {text:'OK'};
+    }
+    const dx = dragging ? (args.to_x - args.x) * args.viewport.width / args.image_width : 0;
+    const dy = dragging ? (args.to_y - args.y) * args.viewport.height / args.image_height : 0;
     const hit = (cx, cy) => target.ownerDocument.elementFromPoint(cx, cy);
     if (dragging && (!hit(x + dx, y + dy) || hit(x + dx, y + dy).localName === 'iframe'))
       throw Error('Начало и конец drag должны быть в одном документе.');
@@ -195,6 +318,7 @@ function pageAction(args) {
     const element = select(doc, args.selector);
     if (element.localName !== 'select') throw Error('selector должен указывать на select.');
     const option = [...element.options].find(item => item.value === args.value || compact(item.textContent) === compact(args.value));
+    if (element.matches(':disabled') || option?.matches(':disabled')) throw Error('Выбор отключён.');
     if (!option) throw Error('Вариант не найден.');
     element.focus();
     element.value = option.value;
@@ -202,6 +326,10 @@ function pageAction(args) {
     element.dispatchEvent(new Event('change', {bubbles: true}));
   } else if (args.action === 'fill') {
     const element = select(doc, args.selector);
+    if (typeof args.value !== 'string' || element.readOnly || element.matches(':disabled') ||
+        element.closest('[inert],[aria-disabled="true"],[aria-readonly="true"]') ||
+        !(element.isContentEditable || element.matches('textarea,input:not([type=hidden],[type=file],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=button],[type=image])')))
+      throw Error('fill требует доступное для записи поле и строку value.');
     element.scrollIntoView({block: 'center', inline: 'nearest'});
     element.focus();
     if (element.isContentEditable) element.textContent = args.value;
@@ -224,7 +352,7 @@ function pageAction(args) {
   } else if (args.action === 'key') {
     const element = doc.activeElement || doc.body;
     const key = args.value === ' ' ? 'Space' : args.value;
-    const editable = element.matches('input,textarea,select,[contenteditable="true"]');
+    const editable = element.isContentEditable || element.matches('input,textarea,select');
     const scrollKeys = {PageDown: win.innerHeight, PageUp: -win.innerHeight, ArrowDown: 60, ArrowUp: -60, Space: win.innerHeight};
     const activate = key === 'Space' && element.matches('button,input:is([type="checkbox"],[type="radio"],[type="button"],[type="submit"],[type="reset"])');
     if (activate || (!editable && Object.hasOwn(scrollKeys, key))) {
@@ -234,26 +362,77 @@ function pageAction(args) {
       const released = (doc.activeElement || element).dispatchEvent(new win.KeyboardEvent('keyup', options));
       if (activate && proceed && released && doc.activeElement === element) element.click();
     }
-    else if (key === 'Control+End' || key === 'End' && !editable) win.scrollTo(0, doc.documentElement.scrollHeight);
-    else if (key === 'Control+Home' || key === 'Home' && !editable) win.scrollTo(0, 0);
+    else if ((key === 'Control+End' || key === 'End') && !editable) win.scrollTo(0, doc.documentElement.scrollHeight);
+    else if ((key === 'Control+Home' || key === 'Home') && !editable) win.scrollTo(0, 0);
     else if (editable && element.localName !== 'select' && !/^(?:Control\+|Alt\+|Meta\+|Shift\+|Arrow(?:Up|Down|Left|Right)$|F\d{1,2}$|(?:Tab|Enter|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Control|Alt|Meta|Shift|CapsLock)$)/.test(key)) {
       typeText(element, key === 'Space' ? ' ' : key);
     } else {
       const parts = key.split('+');
       const actual = parts.pop();
-      const options = {key: actual, ctrlKey: parts.includes('Control'), altKey: parts.includes('Alt'), shiftKey: parts.includes('Shift'), metaKey: parts.includes('Meta'), bubbles: true, cancelable: true};
+      const code = /^[a-z]$/i.test(actual) ? 'Key'+actual.toUpperCase() : actual;
+      const options = {key: parts.includes('Shift') && /^[a-z]$/.test(actual) ? actual.toUpperCase() : actual, code, ctrlKey: parts.includes('Control'), altKey: parts.includes('Alt'), shiftKey: parts.includes('Shift'), metaKey: parts.includes('Meta'), bubbles: true, cancelable: true};
       const proceed = element.dispatchEvent(new KeyboardEvent('keydown', options));
       if (proceed && (key === 'Tab' || key === 'Shift+Tab') && doc.activeElement === element) moveFocus(element, options.shiftKey);
-      if (proceed && actual === 'Enter' && element.form) element.form.requestSubmit();
+      if (proceed && doc.activeElement === element) {
+        const input = element.matches('textarea,input') && typeof element.selectionStart === 'number';
+        const writable = !element.readOnly && !element.matches(':disabled');
+        const modifier = options.ctrlKey || options.metaKey;
+        if (actual === 'Enter' && !modifier && !options.altKey) {
+          if ((element.matches('textarea') || element.isContentEditable) && writable)
+            doc.execCommand(element.isContentEditable && !options.shiftKey ? 'insertParagraph' : 'insertLineBreak');
+          else if (element.matches('button,a[href],input:is([type=button],[type=submit],[type=reset])')) element.click();
+          else if (element.form && (input || element.matches('input[type=email],input[type=number]'))) {
+            const submit = [...element.form.elements].find(el => el.type === 'submit');
+            if (submit) submit.click();
+            else if ([...element.form.elements].filter(el => el.matches('input:not([type=hidden])')).length === 1)
+              element.form.requestSubmit();
+          }
+        } else if (actual === 'Escape') {
+          const dialog = element.closest('dialog[open]') || doc.querySelector('dialog:modal');
+          if (dialog && dialog.dispatchEvent(new win.Event('cancel',{cancelable:true}))) dialog.close();
+        } else if (modifier && actual.toLowerCase() === 'a') {
+          if (input) element.select();
+          else doc.execCommand('selectAll');
+        } else if (modifier && actual.toLowerCase() === 'z' && writable && (input || element.isContentEditable)) {
+          doc.execCommand(options.shiftKey ? 'redo' : 'undo');
+        } else if (writable && (input || element.isContentEditable) && ['Backspace','Delete'].includes(actual)) {
+          doc.execCommand(actual === 'Backspace' ? 'delete' : 'forwardDelete');
+        } else if (input && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(actual)) {
+          const {value,selectionStart:a,selectionEnd:b,selectionDirection} = element;
+          const back = selectionDirection === 'backward';
+          const pos = back ? a : b;
+          const start = pos ? value.lastIndexOf('\n', pos-1) + 1 : 0;
+          const end = (value+'\n').indexOf('\n',pos);
+          const prev = start>1 ? value.lastIndexOf('\n',start-2)+1 : 0;
+          const next = (value+'\n').indexOf('\n',end+1);
+          const dest = {ArrowLeft:a!==b&&!options.shiftKey?a:pos-1, ArrowRight:a!==b&&!options.shiftKey?b:pos+1,
+            Home:modifier?0:start,End:modifier?value.length:end,
+            ArrowUp:start ? Math.min(start-1,prev+pos-start) : 0,
+            ArrowDown:next<0 ? value.length : Math.min(next,end+1+pos-start)}[actual];
+          const cursor = Math.max(0,Math.min(value.length,dest));
+          const anchor = options.shiftKey ? (back ? b : a) : cursor;
+          element.setSelectionRange(Math.min(anchor,cursor),Math.max(anchor,cursor),anchor>cursor?'backward':'forward');
+        }
+      }
+
       (doc.activeElement || element).dispatchEvent(new KeyboardEvent('keyup', options));
     }
   }
   let body;
   if (args.action === 'links' || args.action === 'inspect') {
     const roots = args.selector ? selectAll(doc, args.selector) : [doc.body];
-    const query = args.action === 'links' ? 'a[href]' : 'a[href],button,input:not([type="hidden"]),select,textarea,[role="button"],[role="link"],[contenteditable="true"],iframe';
-    const elements = [...new Set(roots.flatMap(root => [ ...(root.matches(query) ? [root] : []), ...root.querySelectorAll(query)]))].filter(visible);
+    const query = args.action === 'links' ? 'a[href]' : 'a[href],button,input:not([type="hidden"]),select,textarea,[role="button"],[role],canvas,[tabindex],[contenteditable="true"],iframe';
+    const elements = args.action === 'inspect' && args.selector ? roots : [...new Set(roots.flatMap(root => [ ...(root.matches(query) ? [root] : []), ...root.querySelectorAll(query)]))].filter(visible);
     body = elements.map(element => {
+      if (args.action === 'inspect') {
+        const sensitive = /password|hidden|file|token|secret|passw|otp|one.time|pin|cc-|card|cvv|cvc|auth|api.key|credential|email|phone|tel|address/i.test(
+          [element.type,element.name,element.id,element.autocomplete,element.placeholder,labelOf(element)].join(' '));
+        const value = !sensitive && element.matches('input,textarea,select') && !/bearer\s+|[\w-]{32,}|[\w.+-]+@[\w.-]+/i.test(element.value) ? element.value.slice(0,200) : undefined;
+        return JSON.stringify({tag:element.localName,selector:selectorFor(element),role:roleOf(element),
+          label:sensitive ? undefined : labelOf(element).slice(0,120),type:element.type,value,
+          disabled:element.matches(':disabled,[aria-disabled="true"]'),readonly:element.readOnly,
+          checked:element.checked,selected:element.selected,focused:element===doc.activeElement,...geometry(element)});
+      }
       const label = compact(element.getAttribute('aria-label') || element.getAttribute('title') || element.getAttribute('placeholder') || (element.localName === 'select' ? element.name : textOf(element)) || element.name).slice(0, 240);
       const details = element.localName === 'a' ? element.href : element.localName === 'iframe' ? element.src : element.getAttribute('type') || '';
       return `${element.localName} ${label} ${details}\n  selector: ${selectorFor(element)}`;

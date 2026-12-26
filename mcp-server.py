@@ -14,7 +14,7 @@ CLIENT = 'MCP'
 
 
 def browser_call(arguments):
-    request = {**arguments, 'session': SESSION, 'client': CLIENT}
+    request = {**arguments, 'bridge_version': '2.2.0', 'session': SESSION, 'client': CLIENT}
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(40)
         try:

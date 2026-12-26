@@ -52,3 +52,19 @@ Install the matching extension and reload the client schema. Use coordinates in 
 A drag follows a straight line in one document. It sends pointer and mouse events or HTML drag events for explicit draggable elements. A drop target must cancel dragover to accept the drop. During a synchronous canvas gesture, the bridge temporarily emulates pointer capture for the synthetic mouse on that canvas and removes its methods afterwards. This does not create trusted input. Cross-document drags, long presses and gestures that require native OS input are unsupported.
 
 For a smoke test, open a local canvas that captures the pointer on pointerdown. Verify one click paints at the specified position, a drag draws a continuous stroke, and a second gesture without another screenshot is rejected. Then drag a draggable card onto a drop zone and check its text. Repeat with both clients.
+
+## Inspection and input
+
+- `status` reports extension and client versions, available actions and, when a page is active, viewport size, device pixel ratio and zoom. Reload the Pi extension and restart the MCP client after switching versions.
+- `wait` accepts a selector or visible text and an optional state of `visible`, `hidden`, `attached` or `detached`. The default timeout is 5000 ms, with a maximum of 20000 ms.
+- `inspect` includes canvas elements, bounds in CSS pixels, focus, form state and a center-point overlap check. Use `styles` for computed colors, typography, transforms and SVG paint. Select by CSS, a text filter like `li:has-text("Task") button`, or exact `role`, `label` and `placeholder` fields. These are DOM heuristics, not a complete accessibility tree.
+- `screenshot` accepts `selector` to crop to the visible portion of an element and `max_width` for downscaling. Coordinate commands reject changed views and moved controls. A dynamic page can still change in place. Prefer selectors for consequential actions.
+- `click` and `click_at` support `count: 2`, `button: "right"`, `ctrl` and `shift`. Right clicks dispatch a page context menu event. Browser chrome and native menus remain outside the bridge. Use `key` for editing, including `Control+a`, `Control+z` and `Control+Shift+z`.
+- `console` returns up to 50 recent messages in memory from the managed top-level page. Use `clear: true` to read and then clear them. The extension listens for runtime errors, rejected promises and resource failures and temporarily wraps writable console warning/error methods. Very early events, detached resources, workers and cross-origin frames may be missed. Logging stops on page exit, pause and release. Resume starts a fresh buffer.
+- Pause applies independently to global control and individual handoffs. Resuming global control keeps individual handoffs paused. A command already delivered to the page cannot be undone by revoking access.
+
+Field filtering and diagnostic redaction are best effort. Page text, screenshots, addresses and messages may contain private information. Use trusted clients only. Keep sensitive pages out of managed tabs.
+
+## Regression tests
+
+Run `python3 tests/run.py` from the checkout with Firefox, Python 3.9+, Node.js and the local Native Messaging registration above. The suite uses a disposable Firefox profile and a separate runtime directory with a loopback-only fixture server. It tests MCP, coordinate input, forms, selectors, diagnostics and session isolation. A Node test simulates popup races and restoration. The Pi integration test uses a global npm installation of Pi and the configured Pi links. It is skipped if Pi is absent.
