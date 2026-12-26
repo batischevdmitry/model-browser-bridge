@@ -1,0 +1,17 @@
+# Publish only the source files and shared documentation.
+*
+!/.gitignore
+!/README.md
+!/addon/
+!/addon/background.js
+!/addon/icon.svg
+!/addon/manifest.json
+!/addon/page.js
+!/addon/popup.css
+!/addon/popup.html
+!/addon/popup.js
+!/pi/
+!/pi/firefox.ts
+!/mcp-server.py
+!/native-host.py
+!/tool.json

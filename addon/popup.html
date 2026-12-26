@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model Browser Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><img src="icon.svg" width="36" height="36" alt=""><div><h1>Model Browser Bridge</h1><p id="status" role="status">Подключение…</p></div></header>
+  <main>
+    <button id="pause" class="primary" disabled>Приостановить управление</button>
+    <section><h2>Сессии моделей</h2><div id="sessions"></div></section>
+    <section><h2>Передать текущую вкладку</h2><label for="client">Модель</label><select id="client"></select><button id="share" disabled>Передать вкладку</button></section>
+    <p id="error" role="alert"></p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
