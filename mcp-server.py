@@ -14,7 +14,7 @@ CLIENT = 'MCP'
 
 
 def browser_call(arguments):
-    request = {**arguments, 'bridge_version': '2.2.1', 'session': SESSION, 'client': CLIENT}
+    request = {**arguments, 'bridge_version': '2.3.0', 'session': SESSION, 'client': CLIENT}
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(40)
         try:
@@ -60,7 +60,7 @@ def handle(message):
         return {
             'protocolVersion': requested if requested in PROTOCOLS else '2025-11-25',
             'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': 'firefox-model-bridge', 'version': '2.2.1'},
+            'serverInfo': {'name': 'firefox-model-bridge', 'version': '2.3.0'},
             'instructions': 'Используйте browser для управления Firefox. Сессии изолированы по вкладкам; пользователь может передать вкладку через меню расширения.'
         }
     if method == 'ping':

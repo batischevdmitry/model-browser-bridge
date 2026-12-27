@@ -7,14 +7,63 @@ function pageAction(args) {
     const css = element.ownerDocument.defaultView.getComputedStyle(element);
     return box.width > 0 && box.height > 0 && css.visibility === 'visible' && css.opacity !== '0';
   };
+  const controlQuery = 'button,a[href],input:is([type="submit"],[type="button"],[type="reset"]),[role="button"],[role="link"]';
+  function* deepMatches(tree, query) {
+    for (const el of tree.querySelectorAll('*')) {
+      if (el.matches(query)) yield el;
+      if (el.shadowRoot) yield* deepMatches(el.shadowRoot, query);
+    }
+  }
+  const unavailable = el => {
+    for (let node = el; node; node = node.getRootNode().host) {
+      if (node.closest(':disabled,[inert],[aria-disabled="true"]')) return true;
+    }
+    return false;
+  };
+  const indexSuffix = /\s*>>\s*nth=(-?\d+)\s*$/;
+  const controlSelectors = new Map();
+  const controls = (root, name) => {
+    const keyName = name.toLowerCase();
+    const matches = [];
+    const counts = new Map();
+    const positions = new Map();
+    for (const el of deepMatches(root, controlQuery)) {
+      if (el.matches('textarea,select,input:not([type="submit"],[type="button"],[type="reset"])')) continue;
+      if (!visible(el) || (el.checkVisibility && !el.checkVisibility({opacityProperty:true, visibilityProperty:true}))) continue;
+      const caption = el.localName === 'input' ? el.value : textOf(el);
+      const names = [labelOf(el), caption, el.getAttribute('title')].map(compact).filter(Boolean);
+      const keys = new Set(names.map(value => value.toLowerCase()));
+      const matched = name === '*' || keys.has(keyName);
+      if (matched) matches.push(el);
+      if (args.action !== 'inspect') continue;
+      if (matched) {
+        const label = name === '*' ? names.find(value => value !== '*' && !indexSuffix.test(value)) : name;
+        if (label) positions.set(el, {label, index:counts.get(label.toLowerCase()) || 0});
+      }
+      for (const key of keys) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    for (const [el, {label, index}] of positions) {
+      const suffix = counts.get(label.toLowerCase()) > 1 ? ' >> nth=' + index : '';
+      controlSelectors.set(el, 'control=' + label + suffix);
+    }
+    return matches;
+  };
   const selectAll = (doc, input, optional = false, filter = true) => {
     let selector = input || 'body';
-    const index = selector.match(/\s*>>\s*nth=(-?\d+)\s*$/);
+    const index = selector.match(indexSuffix);
     if (index) selector = selector.slice(0, index.index);
     const text = selector.match(/^text=(.*)$/s);
     const pseudo = selector.match(/^(.*?):(has-text|text-is)\((["'])(.*?)\3\)(\s+.+)?$/s);
     let matches;
-    if (text || pseudo) {
+    if (selector.startsWith('control=')) {
+      const name = compact(selector.slice(8));
+      if (!name || (name === '*' && args.action !== 'inspect')) throw Error('Укажите подпись кнопки или ссылки.');
+      matches = controls(doc, name);
+      if (index) {
+        const item = matches.at(Number(index[1]));
+        matches = item ? [item] : [];
+      }
+    } else if (text || pseudo) {
       const needle = compact(text ? text[1] : pseudo[4]);
       const exact = pseudo && pseudo[2] === 'text-is';
       const base = pseudo?.[1] || 'body *';
@@ -29,14 +78,19 @@ function pageAction(args) {
     if (filter && (args.role || args.label || args.placeholder)) matches = matches.filter(el =>
       (!args.role || roleOf(el) === args.role) && (!args.label || labelOf(el) === compact(args.label)) &&
       (!args.placeholder || el.getAttribute('placeholder') === args.placeholder));
-    if (index) {
+    if (index && !selector.startsWith('control=')) {
       const item = matches.at(Number(index[1]));
       matches = item ? [item] : [];
     }
     if (!optional && !matches.length) throw Error(`Не найден элемент: ${input || 'body'}`);
     return matches;
   };
-  const select = (doc, input) => selectAll(doc, input)[0];
+  const select = (doc, input) => {
+    const matches = selectAll(doc, input);
+    if (input?.startsWith('control=') && matches.length > 1)
+      throw Error(`Найдено элементов: ${matches.length}. Проверьте inspect и уточните номер через >> nth=0, >> nth=1 и т.д.`);
+    return matches[0];
+  };
   const selectorFor = element => {
     const parts = [];
     for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
@@ -57,6 +111,7 @@ function pageAction(args) {
     catch { frames = [frames]; }
   }
   for (const selector of frames) {
+    if (selector.startsWith('control=')) throw Error('Для frame укажите CSS-селектор iframe.');
     const frame = selectAll(doc, selector, false, false)[0];
     if (!frame.contentDocument) throw Error('Для этого iframe требуется доступ отдельного происхождения. Откройте его URL отдельно.');
     doc = frame.contentDocument;
@@ -77,7 +132,7 @@ function pageAction(args) {
     img:'img', ul:'list', ol:'list', li:'listitem', dialog:'dialog', option:'option'
   })[el.localName] || '';
   const labelOf = el => compact(el.getAttribute('aria-label') ||
-    el.getAttribute('aria-labelledby')?.split(/\s+/).map(id => el.ownerDocument.getElementById(id)?.textContent).join(' ') ||
+    el.getAttribute('aria-labelledby')?.split(/\s+/).map(id => el.getRootNode().getElementById(id)?.textContent).join(' ') ||
     [...(el.labels || [])].map(textOf).join(' ') || el.getAttribute('alt') ||
     (el.matches('button,a,[role]') ? textOf(el) : '') || el.title);
   const filters = args.role || args.label || args.placeholder;
@@ -85,8 +140,9 @@ function pageAction(args) {
   const geometry = el => {
     const rect = el.getBoundingClientRect();
     const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
-    const top = el.ownerDocument.elementFromPoint(cx, cy);
+    const top = el.getRootNode().elementFromPoint(cx, cy);
     return {x:rect.x, y:rect.y, width:rect.width, height:rect.height,
+      inViewport:rect.bottom > 0 && rect.right > 0 && rect.top < win.innerHeight && rect.left < win.innerWidth,
       visible:visible(el), centerCovered:top ? !el.contains(top) : null};
   };
   if (args.action === 'console') {
@@ -135,7 +191,7 @@ function pageAction(args) {
       if (args.snapshot) {
         // Keep only geometry and element identity inside this document.
         const items = globalThis.bridgeTargets = new WeakMap();
-        for (const node of doc.querySelectorAll('a,button,input,textarea,select,iframe,canvas,label,[role],[tabindex],[draggable=true]')) {
+        for (const node of deepMatches(doc, 'a,button,input,textarea,select,iframe,canvas,label,[role],[tabindex],[draggable=true]')) {
           const box = node.getBoundingClientRect();
           if (box.bottom >= 0 && box.right >= 0 && box.left < vw && box.top < vh)
             items.set(node,[box.x,box.y,box.width,box.height]);
@@ -191,7 +247,7 @@ function pageAction(args) {
     }
   } else if (args.action === 'click') {
     const target = select(doc, args.selector);
-    if (target.closest(':disabled,[inert],[aria-disabled="true"]')) throw Error('Элемент отключён.');
+    if (unavailable(target)) throw Error('Элемент отключён.');
     const element = target.closest('a,button,input,select,label,[role="button"],[role="link"]') || target;
     element.scrollIntoView({block: 'center', inline: 'nearest'});
     element.focus();
@@ -204,6 +260,11 @@ function pageAction(args) {
     let x = args.viewport.left + args.x * args.viewport.width / args.image_width;
     let y = args.viewport.top + args.y * args.viewport.height / args.image_height;
     let target = doc.elementFromPoint(x, y);
+    while (args.action === 'click_at' && target?.shadowRoot) {
+      const inner = target.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === target || inner.getRootNode() !== target.shadowRoot) break;
+      target = inner;
+    }
     const checkTarget = node => {
       const current = node?.closest('a,button,input,textarea,select,iframe,canvas,label,[role],[tabindex],[draggable=true]');
       if (!current) return;
@@ -226,7 +287,10 @@ function pageAction(args) {
     if (!target) throw Error('В указанной точке нет элемента.');
     const view = target.ownerDocument.defaultView;
     const dragging = args.action === 'drag';
-    if (target.closest(':disabled,[inert],[aria-disabled="true"]')) throw Error('Элемент отключён.');
+    if (unavailable(target)) throw Error('Элемент отключён.');
+    const hitControl = target.closest(controlQuery);
+    const hitInfo = hitControl ? 'Цель клика: ' + hitControl.localName + ' (' + roleOf(hitControl) + ')' :
+      'Цель клика: ' + target.localName + '. Кнопка или ссылка не обнаружена. Проверьте inspect перед повтором.';
     if (!dragging && (args.button === 'right' || args.count === 2 || args.ctrl || args.shift)) {
       modifiedClick(target,x,y);
       return {text:'OK'};
@@ -310,6 +374,7 @@ function pageAction(args) {
         if (Object.getOwnPropertyDescriptor(canvas, name)?.value === method) delete canvas[name];
       }
     }
+    if (!dragging) return {text:hitInfo, hitInfo};
   } else if (args.action === 'hover') {
     const element = select(doc, args.selector);
     element.scrollIntoView({block: 'center'});
@@ -421,7 +486,8 @@ function pageAction(args) {
   }
   let body;
   if (args.action === 'links' || args.action === 'inspect') {
-    const roots = args.selector ? selectAll(doc, args.selector) : [doc.body];
+    const byName = args.action === 'inspect' && args.selector?.startsWith('control=');
+    const roots = args.selector ? selectAll(doc, args.selector, byName) : [doc.body];
     const query = args.action === 'links' ? 'a[href]' : 'a[href],button,input:not([type="hidden"]),select,textarea,[role="button"],[role],canvas,[tabindex],[contenteditable="true"],iframe';
     const elements = args.action === 'inspect' && args.selector ? roots : [...new Set(roots.flatMap(root => [ ...(root.matches(query) ? [root] : []), ...root.querySelectorAll(query)]))].filter(visible);
     body = elements.map(element => {
@@ -429,9 +495,12 @@ function pageAction(args) {
         const sensitive = /password|hidden|file|token|secret|passw|otp|one.time|pin|cc-|card|cvv|cvc|auth|api.key|credential|email|phone|tel|address/i.test(
           [element.type,element.name,element.id,element.autocomplete,element.placeholder,labelOf(element)].join(' '));
         const value = !sensitive && element.matches('input,textarea,select') && !/bearer\s+|[\w-]{32,}|[\w.+-]+@[\w.-]+/i.test(element.value) ? element.value.slice(0,200) : undefined;
-        return JSON.stringify({tag:element.localName,selector:selectorFor(element),role:roleOf(element),
+        const selector = byName ? controlSelectors.get(element) : selectorFor(element);
+        const redactSelector = byName && args.selector.startsWith('control=*') &&
+          (sensitive || selector?.length > 150 || /bearer\s+|[\w-]{32,}|[\w.+-]+@[\w.-]+/i.test(selector));
+        return JSON.stringify({tag:element.localName,selector:redactSelector ? undefined : selector,role:roleOf(element),
           label:sensitive ? undefined : labelOf(element).slice(0,120),type:element.type,value,
-          disabled:element.matches(':disabled,[aria-disabled="true"]'),readonly:element.readOnly,
+          disabled:unavailable(element),readonly:element.readOnly,
           checked:element.checked,selected:element.selected,focused:element===doc.activeElement,...geometry(element)});
       }
       const label = compact(element.getAttribute('aria-label') || element.getAttribute('title') || element.getAttribute('placeholder') || (element.localName === 'select' ? element.name : textOf(element)) || element.name).slice(0, 240);

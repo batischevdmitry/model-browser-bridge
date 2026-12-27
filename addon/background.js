@@ -302,7 +302,7 @@ async function execute(request, live = () => {}, deadline, signal) {
       } catch {}
     }
     return {text: 'Firefox подключён. Extension ' + version + ', client ' + (client || '?') + '.' + mismatch +
-      ' Управление ' + (paused || state.paused ? 'приостановлено' : 'разрешено') + '. Вкладок: ' + state.ids.size + '.' + metrics + '\n' + capabilities};
+      ' Управление ' + (paused || state.paused ? 'приостановлено' : 'разрешено') + '. Вкладок: ' + state.ids.size + '.' + metrics + '\nПоиск по подписи: inspect, scroll, click с selector=control=Slow download. Список: inspect с control=*.\n' + capabilities};
   }
   if (action === 'close_all') {
     for (const id of [...state.ids]) {
@@ -432,7 +432,11 @@ async function execute(request, live = () => {}, deadline, signal) {
     check();
     if (active === undefined) return {text: "Вкладка закрыта."};
     await waitForTab(active, check);
-    try { return await page(active, {...request, action: 'read', selector: undefined, role: undefined, label: undefined, placeholder: undefined, frame: undefined}, active === id ? frameId : 0); }
+    try {
+      const summary = await page(active, {...request, action: 'read', selector: undefined, role: undefined, label: undefined, placeholder: undefined, frame: undefined}, active === id ? frameId : 0);
+      if (result?.hitInfo) summary.text = result.hitInfo + '\n' + summary.text;
+      return summary;
+    }
     catch { check(); }
   }
   return result;

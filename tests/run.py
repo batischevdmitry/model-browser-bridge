@@ -157,6 +157,41 @@ def check(url):
         call('key',value='Escape')
         call('wait',selector='dialog',state='hidden')
         print('PASS forms, keys, selectors')
+        call('open',url=url+'?controls')
+        name = 'control=Slow download'
+        listing = call('inspect', selector=name)
+        assert 'Найдено элементов: 3' in listing and '"inViewport":false' in listing, listing
+        assert 'Найдено элементов: 0' in call('inspect', selector='control=Missing')
+        all_controls = call('inspect', selector='control=*')
+        assert 'private-test-value' not in all_controls
+        assert 'control=Other link' in all_controls
+        assert 'Найдено элементов: 0' in call('inspect', selector='control=private-test-value')
+        records = [json.loads(line) for line in all_controls.splitlines() if line.startswith('{')]
+        buttons = [row['selector'] for row in records if row.get('label') == 'Slow download']
+        assert buttons == [name+' >> nth=0', name+' >> nth=1'], buttons
+        literal = next(row for row in records if row.get('label') == 'Slow download >> nth=0')
+        assert literal.get('selector') != buttons[0]
+        assert 'control=Slow download >> nth=2' in call('inspect', selector=name, role='link')
+        assert 'Найдено элементов: 1' in call('inspect', selector='control=Save file', role='button')
+        reject('click', selector=name)
+        reject('click', selector='control=Disabled control')
+        reject('click', selector='control=Inactive')
+        call('wait', selector='control=other LINK')
+        call('scroll', value='top')
+        reject('click', selector='control=*')
+        call('click', selector=name+' >> nth=0')
+        assert out() == 'FIRST'
+        call('scroll', value='top')
+        second = name+' >> nth=1'
+        call('scroll', selector=second)
+        assert '"inViewport":true' in call('inspect', selector=second)
+        call('click', selector=second)
+        assert out() == 'SECOND'
+        call('screenshot', selector=second)
+        assert 'Цель клика: button' in call('click_at', x=5, y=5)
+        call('screenshot')
+        assert 'Кнопка или ссылка не обнаружена' in call('click_at', x=2, y=2)
+        print('PASS offscreen controls, open shadow roots, duplicates and click feedback')
         call('open',url=url+'?errors')
         call('wait',text='ready',timeout=3000)
         call('wait',selector='#absent',state='hidden')

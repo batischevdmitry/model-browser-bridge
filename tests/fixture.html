@@ -52,3 +52,23 @@ if (location.search === '?errors') setTimeout(() => {
   out.innerText = 'ready';
 }, 700);
 </script>
+<section id="controls" style="position:absolute;top:2300px">
+  <button hidden>Slow download</button>
+  <div style="opacity:0"><button>Slow download</button></div>
+  <div inert><button>Inactive</button></div>
+  <button onclick="out.innerText='FIRST'"><span>Slow download</span></button>
+  <div id="nested"></div>
+  <a href="#controls" aria-label="Other link">Read</a>
+  <input type="button" value="Save file">
+  <button disabled>Disabled control</button>
+  <input role="button" type="password" value="private-test-value">
+  <button>Slow download &gt;&gt; nth=0</button>
+  <a href="#controls" aria-label="Read details">Slow download</a>
+</section>
+<script>
+  const outer = document.querySelector('#nested').attachShadow({mode:'open'});
+  outer.innerHTML = '<div></div>';
+  const inner = outer.firstChild.attachShadow({mode:'open'});
+  inner.innerHTML = '<button>Slow download</button>';
+  inner.firstChild.onclick = () => document.querySelector('#out').innerText = 'SECOND';
+</script>

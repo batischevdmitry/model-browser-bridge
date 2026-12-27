@@ -38,6 +38,24 @@ ln -sT "$PWD/pi/firefox.ts" "$HOME/.pi/agent/extensions/firefox.ts"
 
 Call `status`, then `new_tab` with an HTTP or HTTPS URL. Use `inspect` to find controls, `read` for text and `close` to release the tab. Browser extensions that modify site styles also affect screenshots. Synthetic input may behave differently from physical input.
 
+## Finding buttons and links in 2.3.0
+
+Check the extension version with `status`. Use `inspect` with `control=*` to list rendered controls, or use a caption to count exact matches regardless of case and repeated whitespace. The search covers buttons, links, equivalent ARIA roles and button inputs in the current document and open shadow roots. It checks text, labels and titles. For frames, first choose the document using `frame_id`.
+
+```json
+{"action":"inspect","selector":"control=Slow download"}
+```
+
+Check the count, disabled state and position. With multiple results, use the indexed selector returned by the search. Indexes start at zero and follow the current DOM order for the caption before role, label or placeholder filters. Captions ending in the index syntax and sensitive fields may have no suggested selector. Inspect again if the page changed. For example, to bring the first result into view for a screenshot, then activate it, send these requests separately.
+
+```json
+{"action":"scroll","selector":"control=Slow download >> nth=0"}
+{"action":"screenshot"}
+{"action":"click","selector":"control=Slow download >> nth=0"}
+```
+
+A unique match needs no index. A selector click scrolls automatically and calls the element's click method. `inViewport` reports rectangle intersection, so an overlay may still cover a control. Check the resulting page or download before repeating a click. A normal `click_at` reports the hit target when the page can be read afterwards. Closed shadow roots, virtualized items yet to be rendered and trusted input requirements may need manual interaction.
+
 ## Coordinate input in 2.2.0
 
 Install the matching extension and reload the client schema. Use coordinates in the original screenshot, measured from its top left. Request a fresh screenshot before each gesture.

@@ -49,7 +49,7 @@
       },
       "selector": {
         "type": "string",
-        "description": "CSS-селектор или текст элемента"
+        "description": "CSS или text=текст. В расширении 2.3+ ищи кнопки и ссылки через inspect с control=Подпись или control=* (список), включая открытый Shadow DOM и элементы за экраном. Для click или scroll используй возвращённый selector. При нескольких совпадениях уточни >> nth=0 для первого. click сам прокручивает страницу. На 2.2 используй inspect с button:has-text(\"Подпись\") или a:has-text(\"Подпись\") по отдельности."
       },
       "frame": {
         "anyOf": [
