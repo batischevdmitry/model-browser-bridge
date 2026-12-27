@@ -55,6 +55,8 @@ For a smoke test, open a local canvas that captures the pointer on pointerdown. 
 
 ## Inspection and input
 
+Commands have a 30-second budget including queue time. After a timeout, check the tab before retrying. Firefox may already have applied an action. Status and ping bypass the queue and omit viewport details if unavailable within one second.
+
 - `status` reports extension and client versions, available actions and, when a page is active, viewport size, device pixel ratio and zoom. Reload the Pi extension and restart the MCP client after switching versions.
 - `wait` accepts a selector or visible text and an optional state of `visible`, `hidden`, `attached` or `detached`. The default timeout is 5000 ms, with a maximum of 20000 ms.
 - `inspect` includes canvas elements, bounds in CSS pixels, focus, form state and a center-point overlap check. Use `styles` for computed colors, typography, transforms and SVG paint. Select by CSS, a text filter like `li:has-text("Task") button`, or exact `role`, `label` and `placeholder` fields. These are DOM heuristics, not a complete accessibility tree.
@@ -68,3 +70,5 @@ Field filtering and diagnostic redaction are best effort. Page text, screenshots
 ## Regression tests
 
 Run `python3 tests/run.py` from the checkout with Firefox, Python 3.9+, Node.js and the local Native Messaging registration above. The suite uses a disposable Firefox profile and a separate runtime directory with a loopback-only fixture server. It tests MCP, coordinate input, forms, selectors, diagnostics and session isolation. A Node test simulates popup races and restoration. The Pi integration test uses a global npm installation of Pi and the configured Pi links. It is skipped if Pi is absent.
+
+Run `python3 tests/timeout.py` separately to test queue recovery with a blocked page in a disposable profile. This takes about 35 seconds.

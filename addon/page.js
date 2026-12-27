@@ -1,4 +1,5 @@
 function pageAction(args) {
+  if (args.deadline && Date.now() >= args.deadline) throw Error("Команда Firefox просрочена.");
   const compact = value => String(value || '').replace(/\s+/g, ' ').trim();
   const textOf = element => element.innerText || element.textContent || '';
   const visible = element => {

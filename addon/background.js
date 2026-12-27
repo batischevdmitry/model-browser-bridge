@@ -96,9 +96,10 @@ async function forget(state, id) {
   await badge();
 }
 
-async function release(state, id) {
+async function release(state, id, live) {
   const shared = owners.get(id)?.shared;
   await forget(state, id);
+  live();
   if (!shared && !owners.has(id)) await browser.tabs.remove(id).catch(() => {});
 }
 
@@ -119,6 +120,30 @@ async function restore() {
   await badge();
 }
 
+const commandTimeout = 30000;
+async function bounded(ms, operation) {
+  const controller = new AbortController();
+  const deadline = Date.now() + ms;
+  let timer;
+  const error = Error('Истекло время команды Firefox. Проверьте вкладку перед повтором.');
+  const check = () => {
+    if (controller.signal.aborted || Date.now() >= deadline) throw error;
+  };
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(error);
+      }, ms);
+    });
+    const result = await Promise.race([operation(check, deadline, controller.signal), timeout]);
+    check();
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function connect() {
   port = browser.runtime.connectNative('pi_firefox_bridge');
   const connection = port;
@@ -127,17 +152,24 @@ function connect() {
     const queuedAt = Date.now();
     const owner = sessions.get(request.session);
     const epoch = owner?.epoch;
-    const previous = chains.get(request.session) || Promise.resolve();
-    const work = previous.catch(() => {}).then(async () => {
-      try {
-        if (!['close_all','ping','status'].includes(request.action) &&
-            (Date.now() - queuedAt > 10000 || (owner && (sessions.get(request.session) !== owner || owner.epoch !== epoch))))
-          throw Error('Запрос устарел в очереди. Проверьте состояние вкладки.');
-        connection.postMessage({id: request.id, result: await execute(request)});
-      } catch (error) {
-        try { connection.postMessage({id: request.id, error: String(error.message || error)}); } catch {}
-      }
-    });
+    const probe = ['status','ping'].includes(request.action);
+    const previous = probe ? null : chains.get(request.session);
+    const work = bounded(commandTimeout, async (check, deadline, signal) => {
+      if (previous) await previous;
+      check();
+      if (!probe && request.action !== 'close_all' &&
+          (Date.now() - queuedAt > 10000 || (owner && (sessions.get(request.session) !== owner || owner.epoch !== epoch))))
+        throw Error('Запрос устарел в очереди. Проверьте состояние вкладки.');
+      if (!probe) signal.addEventListener("abort", () => {
+        const state = sessions.get(request.session);
+        if (state) state.epoch++;
+      }, {once:true});
+      return execute(request, check, deadline, signal);
+    }).then(result => ({result}), error => ({error: String(error.message || error)}))
+      .then(reply => {
+        try { connection.postMessage({id: request.id, ...reply}); } catch {}
+      });
+    if (probe) return;
     chains.set(request.session, work);
     work.finally(() => { if (chains.get(request.session) === work) chains.delete(request.session); });
   });
@@ -157,8 +189,9 @@ browser.tabs.onCreated.addListener(tab => {
   if (state && !paused && !state.paused) remember(state, tab.id);
 });
 
-async function waitForTab(id) {
+async function waitForTab(id, check) {
   for (let attempt = 0; attempt < 100; attempt++) {
+    check();
     const tab = await browser.tabs.get(id);
     if (tab.status === 'complete') return tab;
     await delay(200);
@@ -166,26 +199,31 @@ async function waitForTab(id) {
   return browser.tabs.get(id);
 }
 
-async function navigate(id, operation, check, targetUrl) {
+async function navigate(id, operation, check, signal, targetUrl) {
   const previous = await browser.tabs.get(id);
   let notify;
   const started = new Promise(resolve => { notify = resolve; });
   const listener = (tabId, change) => {
     if (tabId === id && (change.status === 'loading' || change.url)) notify();
   };
+  check();
+  const cleanup = () => browser.tabs.onUpdated.removeListener(listener);
   browser.tabs.onUpdated.addListener(listener);
+  signal?.addEventListener('abort', cleanup, {once:true});
   try {
     check();
     await operation();
     await Promise.race([started, delay(1200)]);
     for (let attempt = 0; attempt < 100; attempt++) {
+      check();
       const tab = await browser.tabs.get(id);
       if (tab.status === 'complete' && (!targetUrl || tab.url === targetUrl || tab.url !== previous.url && tab.url !== 'about:blank')) return tab;
       await delay(200);
     }
     return browser.tabs.get(id);
   } finally {
-    browser.tabs.onUpdated.removeListener(listener);
+    signal?.removeEventListener('abort', cleanup);
+    cleanup();
   }
 }
 
@@ -241,7 +279,7 @@ async function runPage(id, request, frameId = 0) {
   return result;
 }
 
-async function execute(request) {
+async function execute(request, live = () => {}, deadline, signal) {
   const {session, action} = request;
   if (typeof session !== 'string' || !session) throw Error('Не указан идентификатор сессии.');
   const state = stateFor(session, request.client);
@@ -254,10 +292,13 @@ async function execute(request) {
     if (!paused && !state.paused && state.active !== undefined) {
       const current = state.active;
       try {
-        const view = await runPage(current, {action:'_viewport'});
-        const zoom = await browser.tabs.getZoom(current);
-        guard(state, current, epoch);
-        metrics = ' Viewport ' + view.vw + '×' + view.vh + ', DPR ' + view.dpr + ', zoom ' + Math.round(100*zoom) + '%.';
+        metrics = await bounded(1000, async check => {
+          const view = await runPage(current, {action:'_viewport'});
+          check();
+          const zoom = await browser.tabs.getZoom(current);
+          guard(state, current, epoch);
+          return ' Viewport ' + view.vw + '×' + view.vh + ', DPR ' + view.dpr + ', zoom ' + Math.round(100*zoom) + '%.';
+        });
       } catch {}
     }
     return {text: 'Firefox подключён. Extension ' + version + ', client ' + (client || '?') + '.' + mismatch +
@@ -265,9 +306,11 @@ async function execute(request) {
   }
   if (action === 'close_all') {
     for (const id of [...state.ids]) {
+      live();
       if (paused || state.paused) await forget(state, id);
-      else await release(state, id);
+      else await release(state, id, live);
     }
+    live();
     sessions.delete(session);
     return {text: 'Сессия Firefox завершена.'};
   }
@@ -281,23 +324,25 @@ async function execute(request) {
   if (action === 'handoff') {
     state.paused = true;
     await updateAccess(state);
+    live();
     if (state.active !== undefined) await browser.tabs.update(state.active, {active: true});
     return {text: 'Управление передано пользователю. Для продолжения нажмите "Вернуть управление" в меню расширения Model Browser Bridge.'};
   }
   let id = request.tab_id ?? state.active;
-  const check = () => guard(state, id, epoch);
+  const check = () => { live(); guard(state, id, epoch); };
   if (request.frame_id && ['console','screenshot','click_at','drag'].includes(action))
     throw Error('Используйте главный кадр.');
   const page = async (target, args, frame = 0) => {
+    live();
     guard(state, target, epoch);
     let result;
-    try { result = await runPage(target, args, frame); }
-    finally { guard(state, target, epoch); }
+    try { result = await runPage(target, {...args, deadline}, frame); }
+    finally { live(); guard(state, target, epoch); }
     return result;
   };
   if (id !== undefined && !state.ids.has(id)) throw Error('Вкладка не принадлежит этой сессии. Используйте tabs или попросите пользователя передать её через расширение.');
   if (action === 'close') {
-    if (id !== undefined) await release(state, id);
+    if (id !== undefined) await release(state, id, live);
     return {text: 'Вкладка закрыта или возвращена пользователю.'};
   }
   if (action === 'open' || action === 'new_tab') {
@@ -305,14 +350,16 @@ async function execute(request) {
     if (!['http:', 'https:'].includes(url.protocol)) throw Error('Нужен URL HTTP или HTTPS.');
     if (id === undefined || action === 'new_tab') {
       const tab = await browser.tabs.create({url: 'about:blank', active: true});
+      live();
+      guard(state, undefined, epoch);
       id = tab.id;
       await remember(state, id);
-      await waitForTab(id);
+      await waitForTab(id, check);
     }
     check();
     state.active = id;
     screenshots.delete(id);
-    await navigate(id, () => browser.tabs.update(id, {url: url.href, active: true}), check, url.href);
+    await navigate(id, () => browser.tabs.update(id, {url: url.href, active: true}), check, signal, url.href);
   }
   if (id === undefined) throw Error('Сначала открой URL через open или попроси пользователя передать вкладку.');
   if (action === 'switch_tab') {
@@ -322,7 +369,7 @@ async function execute(request) {
   }
   if (['back', 'forward', 'reload'].includes(action)) {
     screenshots.delete(id);
-    await navigate(id, () => action === 'back' ? browser.tabs.goBack(id) : action === 'forward' ? browser.tabs.goForward(id) : browser.tabs.reload(id), check);
+    await navigate(id, () => action === 'back' ? browser.tabs.goBack(id) : action === 'forward' ? browser.tabs.goForward(id) : browser.tabs.reload(id), check, signal);
   }
   const tab = await browser.tabs.get(id);
   check();
@@ -368,6 +415,7 @@ async function execute(request) {
     if (!Number.isFinite(value)) throw Error('zoom: передай масштаб в процентах, например 80.');
     check();
     await browser.tabs.setZoom(id, Math.min(3, Math.max(0.3, value)));
+    check();
     screenshots.delete(id);
     return {text: `Масштаб: ${Math.round(await browser.tabs.getZoom(id) * 100)}%.`};
   }
@@ -383,7 +431,7 @@ async function execute(request) {
     const active = request.tab_id === undefined ? state.active : id;
     check();
     if (active === undefined) return {text: "Вкладка закрыта."};
-    await waitForTab(active);
+    await waitForTab(active, check);
     try { return await page(active, {...request, action: 'read', selector: undefined, role: undefined, label: undefined, placeholder: undefined, frame: undefined}, active === id ? frameId : 0); }
     catch { check(); }
   }

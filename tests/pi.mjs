@@ -13,9 +13,12 @@ const call = async (action, options={}) =>
 try {
   assert.match(await call('status'), /Extension/);
   await call('new_tab', {url:process.argv[2]});
-  await call('screenshot');
+  const status = await call('status');
+  console.log(status.split('\n')[0]);
+  const max_width = Number(status.match(/Viewport (\d+)×/)[1]);
+  await call('screenshot', {max_width});
   assert.match(await call('click_at',{x:40,y:40}), /click:40/);
-  await call('screenshot');
+  await call('screenshot', {max_width});
   assert.match(await call('drag',{x:60,y:240,to_x:400,to_y:240}), /card moved/);
   console.log('PASS Pi');
 } finally {

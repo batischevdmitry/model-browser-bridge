@@ -21,3 +21,4 @@
 !/tests/pi.mjs
 !/tests/access.js
 !/tests/fixture.html
+!/tests/timeout.py

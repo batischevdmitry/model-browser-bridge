@@ -21,8 +21,9 @@ const browser = {
   }
 };
 const source = fs.readFileSync('addon/background.js','utf8').split('restore().then')[0];
-const context = {browser,console,setTimeout,pageAction:()=>{}};
-vm.runInNewContext(source,context);
+const context = {browser,console,setTimeout,clearTimeout,AbortController,URL,pageAction:()=>{}};
+vm.runInNewContext(source.replace('commandTimeout = 30000','commandTimeout = 150')
+  .replace('bounded(1000,','bounded(30,'),context);
 (async()=>{
   const send = (action, extra={})=>context.execute({action,session:'A',...extra});
   await context.remember(context.stateFor('A'),1);
@@ -40,5 +41,31 @@ vm.runInNewContext(source,context);
   setTimeout(()=>popup({action:'release',tab:1}),50);
   await assert.rejects(click);
   assert.equal(values.size,0);
+  let receive, resume;
+  const replies = new Map();
+  browser.runtime.getManifest = () => ({version:'test'});
+  browser.runtime.connectNative = () => ({
+    onMessage:{addListener:f=>receive=f}, onDisconnect:event,
+    postMessage:reply=>replies.get(reply.id)(reply)
+  });
+  context.connect();
+  const request = (id, action, session='A') => new Promise(resolve=>{
+    replies.set(id,resolve);
+    receive({id, action, session, url:'http://localhost/'});
+  });
+  await context.remember(context.stateFor('A'),1);
+  browser.tabs.create = () => new Promise(resolve=>{resume=resolve;});
+  browser.tabs.executeScript = () => new Promise(()=>{});
+  const stuck = request(1,'new_tab');
+  const queued = request(2,'click');
+  assert.match((await request(3,'status')).result.text,/Firefox/);
+  assert.ok((await request(4,'tabs','B')).result);
+  assert.match((await stuck).error,/время/);
+  assert.match((await queued).error,/устарел|время/);
+  assert.ok((await request(5,'tabs')).result);
+  resume({id:9});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual([...context.stateFor('A').ids],[1]);
+  console.log('PASS timeout, independent status, queue recovery, late tab creation');
   console.log('PASS session isolation, persistence, release during click');
 })().catch(error=>{console.error(error);process.exitCode=1;});
